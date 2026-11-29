@@ -144,6 +144,43 @@ API 网关 `http://127.0.0.1:18471`。直接后端端口为 `19471`，数据库�
 }
 ```
 
+## 补传动作流重放核验
+
+现场会乱序补传授锁（GRANT）和回滚（ROLLBACK）记录。`POST /api/replay` 同步完成归集与核验，
+需要操作员或管理员权限：
+
+- 按每个批次预先报送的 `last_seq` 从 1 号查缺，缺号时返回 `status=awaiting` 与 `missing` 待补编号，不触发核验；
+- 同号同内容重试幂等（不新增动作）；同号内容冲突时该批整体退回，返回 409 与 `conflict_seq`；
+- 1..last_seq 收齐后只做一次核验：从原锁快照按 `ts_ms` 重放，同毫秒动作允许换序；
+- 授锁须同时满足持锁规则（S/S 兼容、X 互斥、仅允许 S→X 升级）和排队规则（前方不得有冲突请求）；
+- 回滚仅作用于此刻仍在死锁环（等待图 Tarjan 强连通分量）中的事务；
+- 排得通返回 `schedulable` 与采用的动作顺序 `adopted_order`；排不通返回 `unschedulable` 与 `earliest_unschedulable_ms`。
+
+```json
+{
+  "snapshot": {
+    "renders": [
+      {"transaction": "T1", "started_ms": 100, "protected_priority": 5, "rendered_frames": 280},
+      {"transaction": "T2", "started_ms": 110, "protected_priority": 1, "rendered_frames": 35}
+    ],
+    "holdings": [
+      {"transaction": "T1", "resource": "R1", "mode": "X"},
+      {"transaction": "T2", "resource": "R2", "mode": "X"}
+    ]
+  },
+  "logs": [
+    {
+      "last_seq": 3,
+      "actions": [
+        {"seq": 1, "ts_ms": 100, "kind": "GRANT", "transaction": "T1", "resource": "R2", "mode": "S"},
+        {"seq": 2, "ts_ms": 101, "kind": "GRANT", "transaction": "T2", "resource": "R1", "mode": "S"},
+        {"seq": 3, "ts_ms": 200, "kind": "ROLLBACK", "transaction": "T1"}
+      ]
+    }
+  ]
+}
+```
+
 ## 目录与配置
 
 - `backend/src/domain/` 包含业务规格、输入、样本和机制实现。
